@@ -31,6 +31,7 @@ ipadd               open (picks the first wired port)
 ipadd enp0s31f6     open on a specific port
 ipadd --dry-run     look around and see what commands *would* run
 ipadd --theme netrunner
+ipadd --theme "ops signal"
 ```
 
 | key | does |
@@ -50,8 +51,14 @@ ipadd --theme netrunner
 The mask box takes `255.255.255.0`, `24` or `/24`; you can also type
 `192.168.1.50/24` straight into the IP box.
 
-Changes ask for your sudo password once (the TUI steps aside for the prompt).
-Looking around needs no password.
+Changes ask for your sudo password once, in a popup inside the app
+(AUTHORISATION REQUIRED); it goes straight to `sudo -S -v` and isn't kept.
+Three misses and the popup gives up. Looking around needs no password.
+
+On the `OPS ...` palettes (CF//OPS military look: `OPS SIGNAL`, `OPS RADAR`,
+plus any OPS colourways cftheme provides) the whole TUI switches to square
+frames, accent title tags and flat buttons; the other palettes keep the
+original look.
 
 ## How changes are saved
 

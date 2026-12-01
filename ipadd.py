@@ -65,6 +65,11 @@ PALETTES = {
     "VAPORWAVE":   {"fill": ["#ff71ce", "#b967ff", "#01cdfe"], "shadow": "#fffb96", "glitch": "#05ffa1"},
     "ARASAKA":     {"fill": ["#ffffff", "#ff4d6d", "#c1001f"], "shadow": "#00f0ff", "glitch": "#ff003c"},
     "AFTERLIFE":   {"fill": ["#ffd319", "#ff2975", "#8c1eff"], "shadow": "#00ffd0", "glitch": "#ffffff"},
+    # CF//OPS military colourways (flat accent on near-black; the TUI switches to its OPS look)
+    "OPS SIGNAL":  {"fill": ["#ff6b1a", "#aa4a16"], "shadow": "#9be15d", "glitch": "#ff3b30",
+                    "bg": "#0c0d0e", "fg": "#ece8df", "dark": True},
+    "OPS RADAR":   {"fill": ["#c6f542", "#85a42f"], "shadow": "#5ee0ff", "glitch": "#ff3d2e",
+                    "bg": "#0b0d0b", "fg": "#e6ebe0", "dark": True},
 }
 
 
@@ -147,6 +152,70 @@ class Gradient:
 def tint(h, amount):
     """Blend toward white by `amount` (0..1)."""
     return rgb_hex(tuple(round(c + (255 - c) * amount) for c in hex_rgb(h)))
+
+
+def mix(a, b, t):
+    A, B = hex_rgb(a), hex_rgb(b)
+    return rgb_hex(tuple(round(x + (y - x) * t) for x, y in zip(A, B)))
+
+
+def is_ops(name, pal):
+    return name.startswith("OPS ") and "bg" in pal
+
+
+def ops_colours(pal):
+    """Flat CF//OPS colour set (accent, ink, panel greys) from any palette."""
+    bg, fg = pal.get("bg", "#0a0a12"), pal.get("fg", "#e6e6f0")
+    dark = pal.get("dark", True)
+    return {"acc": pal["fill"][0], "bg": bg, "fg": fg, "ink": bg if dark else fg,
+            "panel": mix(bg, fg, .05), "panel2": mix(bg, fg, .11), "line": mix(bg, fg, .22),
+            "grey": mix(bg, fg, .36), "dim": mix(bg, fg, .52), "ok": OK, "alert": BAD, "dark": dark}
+
+
+class Cells:
+    """A character grid with per-cell styles, flattened to one rich Text (sudo box)."""
+
+    def __init__(self, w, h, bg):
+        self.w, self.h = w, h
+        self.c = [[" "] * w for _ in range(h)]
+        self.s = [[f"on {bg}"] * w for _ in range(h)]
+
+    def put(self, x, y, text, style):
+        if 0 <= y < self.h:
+            for i, ch in enumerate(text):
+                if 0 <= x + i < self.w:
+                    self.c[y][x + i], self.s[y][x + i] = ch, style
+
+    def box(self, x, y, w, h, bg):
+        for j in range(h):
+            self.put(x, y + j, " " * w, f"on {bg}")
+
+    def frame(self, x, y, w, h, col, bg):
+        st = f"{col} on {bg}"
+        self.put(x, y, "┌" + "─" * (w - 2) + "┐", st)
+        for j in range(1, h - 1):
+            self.put(x, y + j, "│", st)
+            self.put(x + w - 1, y + j, "│", st)
+        self.put(x, y + h - 1, "└" + "─" * (w - 2) + "┘", st)
+
+    def centre(self, x, w, y, text, style):
+        self.put(x + max(0, (w - len(text)) // 2), y, text, style)
+
+    def text(self):
+        out = Text()
+        for y in range(self.h):
+            run, st = "", None
+            for x in range(self.w):
+                if self.s[y][x] != st:
+                    if run:
+                        out.append(run, style=st)
+                    run, st = "", self.s[y][x]
+                run += self.c[y][x]
+            if run:
+                out.append(run, style=st)
+            if y < self.h - 1:
+                out.append("\n")
+        return out
 
 
 def grad_text(s, grad, bold=False, t0=0.0, t1=1.0):
@@ -669,6 +738,8 @@ class Banner(Widget):
     DEFAULT_CSS = "Banner { height: 2; }"
 
     def render(self):
+        if self.app.ops:
+            return self.render_ops()
         app = self.app
         w = self.size.width
         left = grad_text(" ▞▚ IPADD", app.grad, bold=True)
@@ -690,6 +761,34 @@ class Banner(Widget):
             rule.stylize(app.grad.at(i / max(1, w - 1)), i, i + 1)
         return Text("\n").join([line, rule])
 
+    def render_ops(self):
+        app, o = self.app, self.app.oc
+        w = self.size.width
+        left = Text(" ")
+        left.append(" CF//OPS ", style=f"bold {o['ink']} on {o['acc']}")
+        left.append("  IPADD", style=f"bold {o['fg']}")
+        left.append("  ▸ NETWORK CONTROL", style=o["dim"])
+        if DRY_RUN:
+            left.append("   DRY RUN ", style=f"bold {o['ink']} on {o['alert']}")
+        right = Text()
+        right.append("NODE ", style=o["dim"])
+        right.append(socket.gethostname().upper(), style=f"bold {o['fg']}")
+        right.append("  ▪  ", style=o["acc"])
+        right.append(time.strftime("%H:%M:%S"), style=f"bold {o['fg']}")
+        right.append(" ")
+        if left.cell_len + right.cell_len + 2 > w:
+            right = Text()
+        line = left + Text(" " * max(1, w - left.cell_len - right.cell_len)) + right
+        up = sum(1 for p in app.ports if p.admin_up and p.carrier is not False and p.kind != "loopback")
+        tag = f" SYS 01 · P{len(app.ports):02d} · UP{up:02d} · {app.pal_name.replace('OPS ', '')} "
+        rule = Text(" ")
+        rule.append("▀" * 9, style=o["acc"])
+        n = max(0, w - 1 - 9 - len(tag) - 3)
+        rule.append("─" * n, style=o["line"])
+        rule.append(tag, style=o["dim"])
+        rule.append("──", style=o["line"])
+        return Text("\n").join([line, rule])
+
 
 class Section(Widget):
     DEFAULT_CSS = "Section { height: 1; margin-top: 1; }"
@@ -699,8 +798,21 @@ class Section(Widget):
         self.title = title
         self.extra = ""
 
+    CODES = {"sec-addr": "A1", "sec-act": "A2", "sec-neigh": "A3"}
+
     def render(self):
         app = self.app
+        if app.ops:
+            o = app.oc
+            t = Text()
+            t.append(f" {self.title} ", style=f"bold {o['ink']} on {o['acc']}")
+            if self.extra:
+                t.append(f"  {self.extra.upper()}", style=o["dim"])
+            code = f" [{self.CODES.get(self.id, '··')}]"
+            t.append(" ")
+            t.append("╌" * max(0, self.size.width - t.cell_len - len(code)), style=o["line"])
+            t.append(code, style=o["dim"])
+            return t
         t = Text()
         t.append("▞▚ ", style=app.glitch)
         t.append(self.title, style=f"bold {app.shadow}")
@@ -765,9 +877,18 @@ class PortCard(Widget):
 
     def line(self, i, n, icon, label, value, width):
         app = self.app
+        v = value.copy()
+        if app.ops:
+            o = app.oc
+            t = Text(" ")
+            t.append(icon, style=o["acc"])
+            t.append(f"  {label}".ljust(self.KEY_W - 2), style=f"bold {o['dim']}")
+            if not v.style and not v.spans:
+                v.stylize(o["fg"])
+            v.truncate(max(1, width - self.KEY_W), overflow="ellipsis")
+            return t + v
         color = app.grad.at(i / max(1, n - 1))
         t = Text(f" {icon}  {label}".ljust(self.KEY_W), style=f"bold {color}")
-        v = value.copy()
         if not v.style and not v.spans:
             v.stylize(tint(color, 0.55))
         v.truncate(max(1, width - self.KEY_W), overflow="ellipsis")
@@ -842,6 +963,8 @@ class Dialog(ModalScreen):
     BINDINGS = [Binding("escape", "cancel", "cancel")]
 
     def heading(self, text):
+        if self.app.ops:
+            return Static(Text(f"▲ {text}", style="bold"), classes="dlg-title")
         return Static(grad_text(f"▞▚ {text}", self.app.grad, bold=True), classes="dlg-title")
 
     def action_cancel(self):
@@ -1050,6 +1173,144 @@ class PingDialog(Dialog):
         proc.wait()
 
 
+# ── Sudo popup ──────────────────────────────────────────────────────────────
+class SudoArt(Widget):
+    """The drawn part of the sudo box: title strip, action, passphrase field, status."""
+    DEFAULT_CSS = "SudoArt { height: 13; }"
+
+    def render(self):
+        dlg, o = self.screen, self.app.oc
+        W = self.size.width
+        cv = Cells(W, 13, o["panel"])
+        now = time.monotonic()
+        mt = now - dlg.t_mode
+        ink_acc = f"bold {o['ink']} on {o['acc']}"
+        # title strip
+        cv.box(0, 0, W, 1, o["acc"])
+        cv.put(1, 0, "▲ AUTHORISATION REQUIRED", ink_acc)
+        cv.put(W - 9, 0, "SEC//01", ink_acc)
+        cv.put(2, 2, "ROOT ACCESS NEEDED TO ACTION CHANGES", f"bold {o['fg']} on {o['panel']}")
+        cv.put(2, 3, "▸ ", f"{o['acc']} on {o['panel']}")
+        cv.put(4, 3, dlg.what.upper()[:W - 6], f"{o['dim']} on {o['panel']}")
+        # status line above the field
+        dots = "▪" * (int(now * 6) % 4)
+        status, scol = {
+            "idle": ("ENTER SUDO PASSPHRASE", o["dim"]),
+            "busy": (f"VERIFYING {dots:<3}", o["acc"]),
+            "ok": ("ACCESS GRANTED", o["ok"]),
+            "bad": (f"ACCESS DENIED · ATTEMPT {dlg.tries}/{dlg.MAX_TRIES}", o["alert"]),
+            "locked": ("ACCESS DENIED · ABORTING", o["alert"]),
+        }[dlg.mode]
+        cv.centre(0, W, 5, status, f"bold {scol} on {o['panel']}")
+        # passphrase field
+        fw, fx = W - 8, 4
+        shake = (1 if int(mt * 30) % 2 else -1) if dlg.mode in ("bad", "locked") and mt < 0.3 else 0
+        fx += shake
+        edge = o["alert"] if dlg.mode in ("bad", "locked") else o["acc"] if dlg.mode in ("busy", "ok") else o["line"]
+        cv.frame(fx, 6, fw, 3, edge, o["panel"])
+        cv.box(fx + 1, 7, fw - 2, 1, o["panel2"])
+        inner = fw - 4
+        n = len(dlg.query_one("#pw", Input).value)
+        if dlg.mode == "ok":
+            k = min(1.0, mt / 0.3)
+            cv.box(fx + 1, 7, round((fw - 2) * k), 1, o["acc"])
+            if k >= 1:
+                cv.centre(fx, fw, 7, "✔ CLEARED", ink_acc)
+        else:
+            col = o["alert"] if dlg.mode in ("bad", "locked") else o["fg"]
+            cells = min(n, inner // 3)
+            marks = "▚▞ " * cells
+            cv.put(fx + 2, 7, marks, f"bold {col} on {o['panel2']}")
+            if dlg.mode == "idle" and int(now * 2.5) % 2 == 0:
+                cv.put(fx + 2 + len(marks), 7, "▁", f"{o['acc']} on {o['panel2']}")
+            if dlg.mode == "busy":   # scanner bar sweeping the field
+                p = (mt * 1.6) % 1.0
+                sx = fx + 1 + round(p * (fw - 8))
+                cv.put(sx, 7, "      ", f"on {o['acc']}")
+        # key hints
+        y = 10
+        x = 2
+        for key, label in (("ENTER", "AUTHORISE"), ("ESC", "ABORT")):
+            cv.put(x, y, f" {key} ", ink_acc)
+            cv.put(x + len(key) + 2, y, f" {label}", f"{o['dim']} on {o['panel']}")
+            x += len(key) + len(label) + 7
+        cv.put(W - 22, y, "PASSPHRASE NOT STORED", f"{o['line']} on {o['panel']}")
+        cv.put(0, 12, "▀" * 9, f"{o['acc']} on {o['panel']}")
+        cv.put(9, 12, "─" * (W - 9), f"{o['line']} on {o['panel']}")
+        return cv.text()
+
+
+class SudoDialog(ModalScreen):
+    """Asks for the sudo password inside the TUI, then caches it with `sudo -S -v`."""
+    BINDINGS = [Binding("escape", "cancel", "cancel")]
+    MAX_TRIES = 3
+
+    def __init__(self, what):
+        super().__init__()
+        self.what = what
+        self.mode, self.tries, self.t_mode, self.done = "idle", 0, time.monotonic(), False
+
+    def compose(self):
+        with Vertical(id="sudo"):
+            yield SudoArt()
+            yield Input(password=True, id="pw")
+
+    def on_mount(self):
+        self.query_one("#pw", Input).focus()
+        self.set_interval(1 / 30, self.tick)
+
+    def set_mode(self, mode):
+        self.mode, self.t_mode = mode, time.monotonic()
+
+    def tick(self):
+        self.query_one(SudoArt).refresh()
+        mt = time.monotonic() - self.t_mode
+        if self.mode == "ok" and mt > 0.75:
+            self.finish(True)
+        elif self.mode == "locked" and mt > 1.0:
+            self.finish(False)
+
+    def finish(self, ok):
+        if not self.done:
+            self.done = True
+            self.dismiss(ok)
+
+    def action_cancel(self):
+        if self.mode != "busy":
+            self.finish(False)
+
+    @on(Input.Changed, "#pw")
+    def typed(self, event):
+        if self.mode == "bad" and event.value:   # the field being cleared after a miss isn't typing
+            self.set_mode("idle")
+
+    @on(Input.Submitted, "#pw")
+    def submitted(self, event):
+        if self.mode not in ("idle", "bad") or not event.value:
+            return
+        self.set_mode("busy")
+        self.verify(event.value)
+
+    @work(thread=True, exclusive=True)
+    def verify(self, pw):
+        t0 = time.monotonic()
+        try:
+            ok = subprocess.run(["sudo", "-S", "-p", "", "-v"], input=pw + "\n", capture_output=True,
+                                text=True, timeout=20).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        time.sleep(max(0.0, 0.5 - (time.monotonic() - t0)))   # let the scanner run a moment
+        self.app.call_from_thread(self.verified, ok)
+
+    def verified(self, ok):
+        self.query_one("#pw", Input).value = ""
+        if ok:
+            self.set_mode("ok")
+            return
+        self.tries += 1
+        self.set_mode("locked" if self.tries >= self.MAX_TRIES else "bad")
+
+
 # ── App ─────────────────────────────────────────────────────────────────────
 CSS = """
 Screen { background: ansi_default; }
@@ -1094,6 +1355,40 @@ Dialog { align: center middle; background: $background 50%; }
 #calc { margin-top: 1; }
 #buttons { height: auto; align-horizontal: right; margin-top: 1; }
 #buttons Button { margin-left: 2; }
+
+/* sudo popup */
+SudoDialog { align: center middle; background: $background 70%; }
+#sudo { width: 64; height: auto; border: solid $primary; background: $surface; padding: 0; }
+#pw { height: 0; width: 1; border: none; padding: 0; opacity: 0%; }
+
+/* CF//OPS look (OPS colourways): square frames, accent title tags, flat buttons */
+App.-ops #ports, App.-ops #detail {
+    border: solid $secondary; border-title-color: $background; border-title-background: $primary;
+    border-title-style: bold; border-subtitle-color: $text-muted;
+}
+App.-ops #ports > .option-list--option-highlighted { background: $primary 18%; }
+App.-ops #ports:focus > .option-list--option-highlighted { background: $primary 30%; }
+App.-ops DataTable > .datatable--header { color: $text-muted; }
+App.-ops DataTable:focus > .datatable--cursor { background: $primary 30%; }
+App.-ops .spark-label { color: $primary; }
+App.-ops #tx > .sparkline--min-color { color: $foreground 25%; }
+App.-ops #tx > .sparkline--max-color { color: $foreground; }
+App.-ops Footer .footer-key--key { color: $background; background: $primary; }
+App.-ops #dialog { border: solid $primary; background: $surface; padding: 0 2 1 2; }
+App.-ops .dlg-title { background: $primary; color: $background; padding: 0 1; margin-top: 1; }
+App.-ops #dialog Label { color: $text-muted; text-style: bold; }
+App.-ops #dialog Input { border: tall $secondary; background: $panel; }
+App.-ops #dialog Input:focus { border: tall $primary; }
+App.-ops #dialog Checkbox { background: $surface; }
+App.-ops #dialog Log { border: solid $secondary; }
+App.-ops Button {
+    border: none; height: 1; min-width: 12; padding: 0 2; text-style: bold;
+    background: $panel; color: $foreground;
+}
+App.-ops Button.-primary { background: $primary; color: $background; }
+App.-ops Button.-error { background: $error; color: $background; }
+App.-ops Button:focus { text-style: bold reverse; }
+App.-ops Button:hover { background: $primary 50%; }
 """
 
 
@@ -1137,11 +1432,23 @@ class IpAdd(App):
         return self.palettes[self.pal_name]
 
     @property
+    def ops(self):
+        return is_ops(self.pal_name, self.pal)
+
+    @property
+    def oc(self):
+        return ops_colours(self.pal)
+
+    @property
     def grad(self):
+        if self.ops:     # flat accent, no gradients in the OPS look
+            return Gradient([self.pal["fill"][0]])
         return Gradient(self.pal["fill"])
 
     @property
     def shadow(self):
+        if self.ops:
+            return self.pal["fg"]
         return self.pal["shadow"]
 
     @property
@@ -1165,9 +1472,21 @@ class IpAdd(App):
                 colours = dict(foreground=pal["fg"], background=pal["bg"], surface=pal["bg"],
                                panel=pal["bg"], dark=pal.get("dark", True))
             ok, warn, bad, _ = STATUS_DARK if colours["dark"] else STATUS_LIGHT
+            if is_ops(name, pal):
+                o = ops_colours(pal)
+                self.register_theme(Theme(
+                    name=self.theme_name(name), primary=o["acc"], secondary=o["line"], accent=o["acc"],
+                    warning=warn, error=bad, success=ok, foreground=o["fg"], background=o["bg"],
+                    surface=o["panel"], panel=o["panel2"], dark=o["dark"]))
+                continue
             self.register_theme(Theme(
                 name=self.theme_name(name), primary=pal["fill"][0], secondary=pal["fill"][-1],
                 accent=pal["shadow"], warning=warn, error=bad, success=ok, **colours))
+
+    def apply_palette(self):
+        set_status_for(self.pal)
+        self.theme = self.theme_name(self.pal_name)
+        self.set_class(self.ops, "-ops")
 
     # layout -----------------------------------------------------------------
     def compose(self):
@@ -1196,8 +1515,7 @@ class IpAdd(App):
 
     def on_mount(self):
         self.register_palettes()
-        set_status_for(self.pal)
-        self.theme = self.theme_name(self.pal_name)
+        self.apply_palette()
         self.query_one("#addrs", DataTable).add_columns(" ", "ADDRESS", "SUBNET MASK", "NETWORK", "SOURCE")
         self.query_one("#neigh", DataTable).add_columns(" ", "IP", "MAC", "STATE", "VENDOR")
         self.query_one("#ports").border_title = "PORTS"
@@ -1261,6 +1579,8 @@ class IpAdd(App):
 
     # rendering --------------------------------------------------------------
     def port_prompt(self, i, p):
+        if self.ops:
+            return self.port_prompt_ops(i, p)
         grad = self.grad
         color = grad.at(i / max(1, len(self.ports) - 1))
         ok = self.theme_color("success")
@@ -1287,6 +1607,33 @@ class IpAdd(App):
         act.append(f"▼ {short_rate(rx):>5}", style=grad.at(0) if rx > 0 else "dim")
         act.append("  ")
         act.append(f"▲ {short_rate(tx):>5}", style=self.shadow if tx > 0 else "dim")
+        return Text("\n").join([t, sub, act])
+
+    def port_prompt_ops(self, i, p):
+        o = self.oc
+        if not p.admin_up:
+            st, col = " OFF ", BAD
+        elif p.carrier is False:
+            st, col = " NO LINK ", WARN
+        else:
+            st, col = " UP ", OK
+        t = Text()
+        t.append(f" {i + 1:02d} " if i < 9 else "    ", style=o["dim"])
+        t.append(f"{ICON.get(p.kind, '')} ", style=o["acc"])
+        t.append(p.name.upper(), style=f"bold {o['fg']}")
+        right = Text(st, style=f"bold {o['ink']} on {col}")
+        t.append(" " * max(1, 28 - t.cell_len - right.cell_len))
+        t.append_text(right)
+        v4 = [a for a in p.addrs if a.source != "pending"]
+        sub = Text("      ")
+        sub.append(v4[0].cidr if v4 else "NO ADDRESS", style=o["fg"] if v4 else o["grey"])
+        if len(v4) > 1:
+            sub.append(f" +{len(v4) - 1}", style=o["acc"])
+        rx, tx = self.rx_hist[p.name][-1], self.tx_hist[p.name][-1]
+        act = Text("      ")
+        act.append(f"▼ {short_rate(rx):>5}", style=o["acc"] if rx > 0 else o["grey"])
+        act.append("  ")
+        act.append(f"▲ {short_rate(tx):>5}", style=o["fg"] if tx > 0 else o["grey"])
         return Text("\n").join([t, sub, act])
 
     def update_port_list(self):
@@ -1391,8 +1738,7 @@ class IpAdd(App):
     def action_palette(self):
         names = list(self.palettes)
         self.pal_name = names[(names.index(self.pal_name) + 1) % len(names)]
-        set_status_for(self.pal)
-        self.theme = self.theme_name(self.pal_name)
+        self.apply_palette()
         self.notify(self.pal_name, title="palette", timeout=2)
         self.query_one(Banner).refresh()
         self.update_port_list()
@@ -1486,25 +1832,24 @@ class IpAdd(App):
         self.push_screen(PingDialog(p, target))
 
     # applying changes -------------------------------------------------------
-    def ensure_sudo(self):
+    def sudo_ready(self):
         if IS_ROOT or DRY_RUN:
             return True
-        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
-            return True
-        try:
-            with self.suspend():
-                print("\n  \x1b[1;38;2;%d;%d;%dm▞▚ ipadd\x1b[0m needs sudo to change network settings\n" % hex_rgb(self.shadow))
-                ok = subprocess.run(["sudo", "-v", "-p", "  password for %u: "]).returncode == 0
-        except Exception:
-            return False
-        return ok
+        return subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
 
     def change(self, what, fn, *args):
-        if not self.ensure_sudo():
-            self.notify("sudo wasn't unlocked, nothing changed", title=what, severity="error")
-            return
-        self.notify("working…", title=what, timeout=2)
-        self.run_change(what, fn, args)
+        def go(ok=True):
+            if not ok:
+                self.notify("sudo wasn't unlocked, nothing changed", title=what, severity="error")
+                return
+            self.notify("working…", title=what, timeout=2)
+            self.run_change(what, fn, args)
+
+        p = args[0] if args and isinstance(args[0], Port) else None
+        if self.sudo_ready():
+            go()
+        else:   # ask for the password in a popup instead of dropping out to the terminal
+            self.push_screen(SudoDialog(what + (f" on {p.name}" if p else "")), go)
 
     @work(thread=True, group="change")
     def run_change(self, what, fn, args):
